@@ -21,6 +21,7 @@ from .operations import TOOLS, compute, known_operation, reproduce
 from .colour import inspect_point
 from .render import LAYERS, PALETTES, inspection_view, png_bytes, result_image
 from .reviews import change_status, review_directory
+from .repeat import saved_pore_evidence
 from .spot_sheet import contact_sheet, replay_spots
 from .store import BrokenEvidence, MissingRecord, StaleRecord, WorkspaceStore
 from .values import InputError, boolean, integer, mapping, sequence, text_value
@@ -203,8 +204,15 @@ def create_app(data_root=None):
         store.find_workspace(workspace_id)
         data = payload()
         operation = data.get("operation")
+        params = data.get("params", {})
+        if operation == "glint" and isinstance(params, dict) and params.get("pore_finding"):
+            capture_ids = data.get("captures") or []
+            reference = store.find_capture(capture_ids[0], workspace_id) if capture_ids else None
+            if reference is None:
+                raise InputError("Choose the repeat capture before linking a saved pore finding.")
+            params["pore_evidence"] = saved_pore_evidence(store, {"result": params["pore_finding"]}, store.load_frame(reference))
         frames, params, report, arrays = compute(
-            store, workspace_id, operation, data.get("captures"), data.get("params", {})
+            store, workspace_id, operation, data.get("captures"), params
         )
         save = boolean(data.get("save", False), "Save result")
         if save:

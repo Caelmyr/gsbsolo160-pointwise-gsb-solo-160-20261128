@@ -8,6 +8,30 @@ from .spatial import read_polygon
 from .values import InputError,integer,mapping,rounded,sequence,value_range
 
 
+def saved_pore_evidence(store, raw, frame):
+    """Resolve a saved Visible section pores finding into its actually adopted pores."""
+    record = mapping(raw, "Saved pore finding")
+    result_id = record.get("result")
+    if not isinstance(result_id, str):
+        raise InputError("Choose a saved pore finding.")
+    result = store.find_result(result_id)
+    if result.operation != "section-pores":
+        raise InputError("Choose a saved Visible section pores finding.")
+    handles = store.verify_result_sources(result)
+    source = handles[0]
+    current = frame.metadata
+    if (source.measurement.orientation != current.orientation
+            or abs(source.measurement.mm_per_pixel / current.mm_per_pixel - 1) > .005):
+        raise InputError("Choose a pore finding from a same-grid repeat with matching pixel spacing and orientation.")
+    loaded = store.load_frame(source)
+    if loaded.shape != frame.shape:
+        raise InputError("Choose a pore finding recorded on this detector grid.")
+    pores = [row for row in result.report.get("pores", []) if isinstance(row, dict) and row.get("adopted") is True]
+    if not pores:
+        raise InputError("The saved pore finding contains no adopted pores.")
+    return {"result": result.id, "grid": list(frame.shape), "pores": pores}
+
+
 def landing_selection(frame,params):
     raw=params.get("landing")
     if raw is None:

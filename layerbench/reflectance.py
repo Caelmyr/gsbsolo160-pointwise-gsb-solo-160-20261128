@@ -6,7 +6,7 @@ from scipy.ndimage import binary_closing, gaussian_filter, label
 from .colour import hue_and_chroma, local_average, rgb_luma, rgb_saturation, wavelength_indices
 from .cover import area_mm2, share, summaries
 from .spatial import read_polygon
-from .values import InputError, integer, rounded, value_range
+from .values import InputError, integer, mapping, rounded, sequence, value_range
 
 
 def _compact(mask, minimum, connectivity=8):
@@ -33,6 +33,8 @@ def glint_map(frame, params):
     glint, components = _compact(candidate, min_size)
     scale = frame.metadata.mm_per_pixel
     source_saturated = np.any(frame.rgb == 255, axis=-1) & examine
+    original_saturated = np.any(frame.rgb == 255, axis=-1) & frame.valid
+    retake_rows, retake_count, uncheckable = _saved_pore_retakes(frame, params.get("pore_evidence"), original_saturated)
     result = {
         "title": "Specular glint",
         "annotation": outline.tolist(),
@@ -40,11 +42,51 @@ def glint_map(frame, params):
             "supported_pixels": int(examine.sum()), "glint_pixels": int(glint.sum()),
             "glint_mm2": rounded(area_mm2(glint.sum(), scale), 6),
             "clipped_colour_channels": int(source_saturated.sum()),
+            "adopted_pores_checked": len(retake_rows),
+            "pore_right_edge_retakes": retake_count,
+            "pore_right_edge_uncheckable": uncheckable,
         },
         "patches": summaries(components, field, scale, min_size),
-        "legend": "Bright low-saturation departures are marked for inspection as possible specular reflection from the detector field.",
+        "pore_retake_cues": retake_rows,
+        "legend": "Bright low-saturation departures are marked for inspection as possible specular reflection from the detector field. "
+                  "A saved pore requests a retake only when the original pixel immediately right of its saved horizontal chord "
+                  "is measured here and clips an original colour channel.",
     }
     return result, {"main": np.where(examine, field, np.nan), "support": examine, "glint": glint, "clipping": source_saturated}
+
+
+def _saved_pore_retakes(frame, raw, clipping):
+    if raw is None:
+        return [], 0, 0
+    record = mapping(raw, "Saved pore evidence")
+    height, width = frame.shape
+    pores = sequence(record.get("pores"), "Saved adopted pores", 1, 75)
+    rows = []
+    retakes = 0
+    uncheckable = 0
+    for item in pores:
+        pore = mapping(item, "Saved adopted pore")
+        if pore.get("adopted") is not True:
+            raise InputError("Choose only pores adopted by the saved pore finding.")
+        xy = sequence(pore.get("horizontal_right_outer_xy"), "Saved horizontal chord right outer pixel", 2, 2)
+        x = integer(xy[0], "Saved chord outer column", 0, width - 1)
+        y = integer(xy[1], "Saved chord outer row", 0, height - 1)
+        measured = bool(frame.valid[y, x])
+        clipped = bool(measured and clipping[y, x])
+        if not measured:
+            uncheckable += 1
+        if clipped:
+            retakes += 1
+        rows.append({
+            "pore_patch": integer(pore.get("patch"), "Saved pore patch", 1, 100000),
+            "origin_xy": [integer(v, "Saved pore origin coordinate", 0, max(width, height) - 1)
+                          for v in sequence(pore.get("origin_xy"), "Saved pore origin", 2, 2)],
+            "right_outer_xy": [x, y],
+            "right_outer_measured": measured,
+            "right_outer_channel_clipped": clipped,
+            "retake_needed": clipped,
+        })
+    return rows, retakes, uncheckable
 
 
 def shadows(frame, params):

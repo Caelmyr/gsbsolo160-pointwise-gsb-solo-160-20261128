@@ -16,6 +16,8 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   magenta_floor:"Copper tone colour cue", cyan_floor:"Cyan contrast", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_blue_trace_cue:"Maximum blue trace cue",
+  gap_ceiling:"Dark pore light threshold", minimum_short_chord_pixels:"Minimum shorter chord pixels",
+  pore_ordering:"Pore ordering", pore_area:"Larger pore area first", short_chord:"Wider shorter chord first",
 };
 const palettes = {
   relief:"linear-gradient(90deg,#1a2632,#315856,#769071,#d2bd83,#fcf0ca)",
@@ -255,7 +257,10 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
+  const options = {
+    descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"],
+    palette:Object.keys(palettes), pore_ordering:["pore_area","short_chord"],
+  };
   const entry = options[key] ? make("select") : make("input");
   if (options[key]) entry.append(...options[key].map(value => option(value,value)));
   if (typeof initial === "number") {
@@ -281,6 +286,7 @@ function updateFields() {
   element("parameter-fields").replaceChildren(...Object.entries(tool.defaults).map(([field, value]) => configureField(field,value)));
   element("advanced").value = "";
   updateSavedLandingField();
+  updateSavedPoreField();
   const examples = {
     overlap: {tiles:[{x:0,y:0},{x:25,y:3}]},
     classify:{training:[{land:"blue_trace",points:[[36,58],[52,58],[52,74],[36,74]]},
@@ -350,6 +356,37 @@ function updateSavedLandingField() {
   if (available.some(item => item.id === previous)) select.value = previous;
 }
 
+function updateSavedPoreField() {
+  const active = operation() === "glint";
+  const field = element("saved-pore-field");
+  field.hidden = !active;
+  if (!active) return;
+  const select = element("saved-pore");
+  const previous = select.value;
+  const available = state.results.filter(item =>
+    item.operation === "section-pores" && Array.isArray(item.report.pores)
+    && item.report.pores.some(pore => pore.adopted));
+  select.replaceChildren(option("", "No saved pore evidence"), ...available.map(item => {
+    const count = item.report.pores.filter(pore => pore.adopted).length;
+    return option(item.id, item.report.captures[0].name + " · " + count + " adopted pore" + (count === 1 ? "" : "s"));
+  }));
+  if (available.some(item => item.id === previous)) select.value = previous;
+}
+
+function useSavedPore(params) {
+  const id = element("saved-pore").value;
+  if (!id) return;
+  const item = state.results.find(result => result.id === id);
+  const source = state.captures.find(capture => capture.id === item?.captures[0]);
+  const current = state.current;
+  if (!source || source.width !== current.width || source.height !== current.height
+      || Math.abs(source.measurement.mm_per_pixel/current.measurement.mm_per_pixel-1) > .005
+      || source.measurement.orientation !== current.measurement.orientation) {
+    throw new Error("Choose a pore finding from a same-grid repeat with matching pixel spacing and orientation.");
+  }
+  params.pore_finding = id;
+}
+
 function useSavedLanding(params) {
   const id = element("saved-landing").value;
   if (!id) return;
@@ -393,6 +430,7 @@ function inputForMeasurement(save) {
     else if (tool.drawing !== "none") params.points = state.points;
   }
   if (operation() === "landing-repeat") useSavedLanding(params);
+  if (operation() === "glint") useSavedPore(params);
   return { operation:operation(), captures, params, save };
 }
 function metrics(target, statistics) {
@@ -494,6 +532,7 @@ async function listFindings() {
   element("result-count").textContent = data.results.length || "";
   paintFindings();
   updateSavedLandingField();
+  updateSavedPoreField();
 }
 function paintFindings() {
   const choices = state.results.map(item => {
