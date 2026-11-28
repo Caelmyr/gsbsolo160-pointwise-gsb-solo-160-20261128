@@ -8,7 +8,7 @@ from scipy import ndimage
 from .colour import robust_location, luminance_from_frame
 from .cover import area_mm2, summaries
 from .spatial import read_polygon
-from .values import InputError, integer, rounded, value_range
+from .values import InputError, integer, mapping, member, rounded, sequence, value_range
 
 
 def item_statistics(values, min_count):
@@ -36,10 +36,16 @@ def flatness_grid(frame, params):
     limit_c = value_range(params.get("maximum_deviation", .09), "Allowed difference from field median", .002, 1)
     min_support = value_range(params.get("coverage", 0.75), "Grid cell minimum coverage", 0.05, 1)
     median, dispersion = robust_location(samples)
+    band = limit_c
+    ceiling = value_range(params.get("tail_ceiling", .2), "Largest permitted tail fraction", 0, 1)
+    preferred = member(params.get("reference_choice", "fewest_tails"), ("fewest_tails", "most_measured"),
+                       "Preferred reference cell")
     report = []
     highlights = np.zeros(frame.shape, dtype=bool)
     checked = np.zeros(frame.shape, dtype=bool)
     deviations = np.full(frame.shape, np.nan, dtype=float)
+    inside = np.zeros(frame.shape, dtype=bool)
+    unqualified = 0
     for row, col in uniform_blocks(frame.shape, width):
         measured = selected[row, col] & valid[row, col]
         count = int(selected[row, col].sum())
@@ -49,20 +55,59 @@ def flatness_grid(frame, params):
         coverage = len(values) / count
         qualified = coverage >= min_support and len(values) >= 4
         stat = item_statistics(values, 4)
-        difference = stat["median"] - median if qualified else np.nan
-        fails = qualified and abs(difference) > limit_c
-        if qualified:
-            checked[row, col] = measured
-            deviations[row, col][measured] = luminance[row, col][measured] - median
-        if fails:
+        cell_median = stat["median"] if qualified else None
+        low = cell_median - band if qualified else None
+        high = cell_median + band if qualified else None
+        if not qualified:
+            unqualified += 1
+            report.append(
+                {
+                    "box": [col.start, row.start, col.stop, row.stop], "measured": len(values), "requested": count,
+                    "coverage": round(coverage, 4), "median": None, "difference": None,
+                    "scatter": None, "interval_low": None, "interval_high": None,
+                    "below_interval": None, "above_interval": None,
+                    "lower_tail": None, "upper_tail": None, "largest_tail": None,
+                    "within_interval": None, "larger_tail_side": None, "decision": "need retake",
+                }
+            )
+            continue
+        block = luminance[row, col]
+        below = int(np.count_nonzero(values < low))
+        above = int(np.count_nonzero(values > high))
+        lower_tail = below / len(values)
+        upper_tail = above / len(values)
+        largest_tail = max(lower_tail, upper_tail)
+        references = measured & (low <= block) & (block <= high)
+        checked[row, col] = measured
+        deviations[row, col][measured] = block[measured] - median
+        inside[row, col] = references
+        if largest_tail > ceiling:
             highlights[row, col] = measured
         report.append(
             {
                 "box": [col.start, row.start, col.stop, row.stop], "measured": len(values), "requested": count,
-                "coverage": round(coverage, 4), "median": stat["median"], "difference": rounded(difference),
-                "scatter": stat["noise"], "decision": "uneven" if fails else "comparable" if qualified else "need retake",
+                "coverage": round(coverage, 4), "median": cell_median, "difference": rounded(cell_median - median),
+                "scatter": stat["noise"], "interval_low": rounded(low), "interval_high": rounded(high),
+                "below_interval": below, "above_interval": above,
+                "lower_tail": rounded(lower_tail, 5), "upper_tail": rounded(upper_tail, 5),
+                "largest_tail": rounded(largest_tail, 5), "within_interval": int(references.sum()),
+                "larger_tail_side": "brighter" if upper_tail >= lower_tail else "darker",
+                "decision": "uneven" if largest_tail > ceiling else "comparable",
             }
         )
+    usable = [item for item in report if item["decision"] == "comparable"]
+    if usable:
+        if preferred == "most_measured":
+            choice = max(usable, key=lambda item: (item["measured"], -item["largest_tail"], item["box"][1], item["box"][0]))
+        else:
+            choice = min(usable, key=lambda item: (item["largest_tail"], -item["measured"], item["box"][1], item["box"][0]))
+    else:
+        choice = None
+    references = np.zeros(frame.shape, dtype=bool)
+    if choice is not None:
+        top, left, bottom, right = choice["box"][1], choice["box"][0], choice["box"][3], choice["box"][2]
+        references[top:bottom, left:right] = inside[top:bottom, left:right]
+    chosen = int(references.sum())
     top = sorted(report, key=lambda item: (item["difference"] is not None, abs(item["difference"] or 0)), reverse=True)
     return {
         "title": "Flat target consistency",
@@ -70,11 +115,50 @@ def flatness_grid(frame, params):
         "statistics": {
             "field_median": rounded(median), "field_mad": rounded(dispersion),
             "checked_pixels": int(checked.sum()), "uneven_pixels": int(highlights.sum()),
-            "unusable_cells": sum(item["decision"] == "need retake" for item in report),
+            "unusable_cells": unqualified,
+            "usable_cells": len(usable), "preferred_reference": preferred,
+            "reference_cell": choice["box"] if choice else None,
+            "reference_largest_tail": choice["largest_tail"] if choice else None,
+            "reference_interval": [choice["interval_low"], choice["interval_high"]] if choice else None,
+            "reference_pixels": chosen,
+        },
+        "reference": {
+            "box": choice["box"] if choice else None,
+            "cell": [choice["box"][0], choice["box"][1]] if choice else None,
+            "measured": choice["measured"] if choice else None,
+            "largest_tail": choice["largest_tail"] if choice else None,
+            "interval": [choice["interval_low"], choice["interval_high"]] if choice else None,
+            "pixels": int(references.sum()),
+            "grid": list(frame.shape), "scale_mm": frame.metadata.mm_per_pixel,
         },
         "cells": top[:120],
-        "legend": "A flat target test assumes the target is physically uniform during the survey.",
-    }, {"main": deviations, "support": checked, "uncertain": highlights}
+        "legend": "Each cell compares its own median with a fixed light band; the saved reference cell and its in-band measured pixels are kept for the paired review.",
+    }, {
+        "main": deviations, "support": checked, "uncertain": highlights,
+        "selection": references,
+    }
+
+
+def saved_reference(frame, payload):
+    """Read the chosen reference cell and its original light interval from a saved flatness report."""
+    record = mapping(payload, "Saved reference cell")
+    if record.get("grid") != list(frame.shape):
+        raise InputError("Choose the saved reference on this capture's detector grid.")
+    if abs(value_range(record.get("scale_mm"), "Saved reference pixel spacing", .001, 10) / frame.metadata.mm_per_pixel - 1) > .005:
+        raise InputError("Keep the pixel spacing of the saved reference capture.")
+    box = [integer(item, "Saved reference cell edge", 0, max(frame.shape))
+           for item in sequence(record.get("box"), "Saved reference cell", 4, 4)]
+    left, top, right, bottom = box
+    if right <= left or bottom <= top:
+        raise InputError("The saved reference cell has no detector pixels.")
+    interval = record.get("interval")
+    if interval is None:
+        raise InputError("The saved reference cell has no original light interval.")
+    low, high = [value_range(item, "Saved reference light interval", -2, 2)
+                 for item in sequence(interval, "Saved reference light interval", 2, 2)]
+    if high < low:
+        raise InputError("The saved reference light interval is reversed.")
+    return box, low, high
 
 
 def _normalised_variance(data, support, window):

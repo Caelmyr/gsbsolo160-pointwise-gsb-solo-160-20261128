@@ -6,6 +6,7 @@ from itertools import combinations
 import numpy as np
 
 from .colour import robust_location, luminance_from_frame
+from .quality import saved_reference
 from .spatial import apply_transform, image_points, polygon_area, read_polygon, warp
 from .values import InputError, mapping, rounded, sequence, value_range
 
@@ -200,19 +201,41 @@ def paired_light(reference, moving, params):
     median, spread = robust_location(delta[present]) if tested else (np.nan, np.nan)
     suitable = coverage >= required and tested >= 4
     message = "The compared samples meet the coverage threshold." if suitable else "Too few matching measured samples in the drawn area."
+    statistics = {
+        "median_difference": rounded(median),
+        "robust_spread": rounded(spread),
+        "selected_pixels": selected_count,
+        "matched_pixels": tested,
+        "positive_pixels": int(warm.sum()),
+        "negative_pixels": int(cold.sum()),
+        "coverage": rounded(coverage, 5),
+        "marker_inliers": registration["inliers"],
+        "marker_residual_px": registration["rms_px"],
+    }
+    references = params.get("reference_selection")
+    reference_cell = np.zeros(reference.shape, dtype=bool)
+    reference_inside = np.zeros(reference.shape, dtype=bool)
+    reference_brighter = np.zeros(reference.shape, dtype=bool)
+    if references is not None:
+        if moving.shape != reference.shape or abs(moving.metadata.mm_per_pixel / reference.metadata.mm_per_pixel - 1) > .005:
+            raise InputError("Use two captures on the same detector grid for the saved reference cell.")
+        shift_x = value_range(params.get("shift_x", 0), "Horizontal translation", -1000, 1000)
+        shift_y = value_range(params.get("shift_y", 0), "Vertical translation", -1000, 1000)
+        if shift_x != 0 or shift_y != 0:
+            raise InputError("Keep the saved reference cell at zero shift.")
+        box, low, high = saved_reference(reference, references)
+        left, top, right, bottom = box
+        reference_cell[top:bottom, left:right] = True
+        reference_inside = selected & reference_cell & valid0 & (low <= sample0) & (sample0 <= high)
+        paired = reference_inside & present
+        reference_brighter = paired & (delta >= threshold)
+        statistics["reference_normal_pixels"] = int(reference_inside.sum())
+        statistics["reference_paired_pixels"] = int(paired.sum())
+        statistics["reference_brighter_pixels"] = int(reference_brighter.sum())
+        statistics["reference_brightening_alert"] = bool(reference_brighter.any())
     return {
         "title": "Paired image luminance",
-        "statistics": {
-            "median_difference": rounded(median),
-            "robust_spread": rounded(spread),
-            "selected_pixels": selected_count,
-            "matched_pixels": tested,
-            "positive_pixels": int(warm.sum()),
-            "negative_pixels": int(cold.sum()),
-            "coverage": rounded(coverage, 5),
-            "marker_inliers": registration["inliers"],
-            "marker_residual_px": registration["rms_px"],
-        },
+        "statistics": statistics,
         "matrix": matrix.tolist(),
         "fit_markers": registration["markers"],
         "annotation": bounds.tolist(),
@@ -221,6 +244,8 @@ def paired_light(reference, moving, params):
     }, {
         "main": delta, "support": present, "reference": sample0, "moving": reprojected,
         "selection": selected, "warm": warm, "cold": cold, "warp_support": actual_support,
+        "reference_cell": reference_cell, "reference_inside": reference_inside,
+        "reference_brighter": reference_brighter,
     }
 
 

@@ -16,7 +16,18 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   magenta_floor:"Copper tone colour cue", cyan_floor:"Cyan contrast", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_blue_trace_cue:"Maximum blue trace cue",
+  tail_ceiling:"Largest tail fraction allowed",
+  reference_choice:"Reference cell preference", reference_selection:"Saved reference cell",
+  reference_inside_pixels:"Reference in-band pixels", reference_paired_pixels:"Reference paired pixels",
+  reference_brighter_pixels:"Reference brightened pixels", usable_cells:"Comparable cells",
+  preferred_reference:"Reference preference", reference_cell:"Reference cell box",
+  reference_largest_tail:"Reference largest tail", reference_interval:"Reference light interval",
+  reference_pixels:"Reference in-band count", interval_low:"Band lower light", interval_high:"Band upper light",
+  below_interval:"Below band", above_interval:"Above band", lower_tail:"Darker tail fraction",
+  upper_tail:"Brighter tail fraction", largest_tail:"Largest tail fraction",
+  within_interval:"Measured in band", larger_tail_side:"Larger tail side",
 };
+const preferenceOptions = {fewest_tails:"Larger tail fraction is smaller", most_measured:"More measured originals"};
 const palettes = {
   relief:"linear-gradient(90deg,#1a2632,#315856,#769071,#d2bd83,#fcf0ca)",
   icefire:"linear-gradient(90deg,#0a2953,#61b4de,#f5f6f1,#bb3a45,#5b0a21)",
@@ -255,9 +266,12 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
-  const entry = options[key] ? make("select") : make("input");
-  if (options[key]) entry.append(...options[key].map(value => option(value,value)));
+  const choices = {
+    descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"],
+    palette:Object.keys(palettes), reference_choice:Object.keys(preferenceOptions),
+  };
+  const entry = choices[key] ? make("select") : make("input");
+  if (choices[key]) entry.append(...choices[key].map(value => option(value, preferenceOptions[value] || value)));
   if (typeof initial === "number") {
     entry.type = "number";
     entry.step = "any";
@@ -339,15 +353,48 @@ function updateSavedLandingField() {
   const active = operation() === "landing-repeat";
   const field = element("saved-landing-field");
   field.hidden = !active;
+  if (active) {
+    const select = element("saved-landing");
+    const previous = select.value;
+    const available = state.results.filter(item => item.operation === "layer-landings" && item.report.guidance);
+    select.replaceChildren(option("", "Use the current outline"), ...available.map(item => {
+      const point = item.report.guidance.witness_xy;
+      return option(item.id, item.report.captures[0].name + " · native junction " + point.join(", "));
+    }));
+    if (available.some(item => item.id === previous)) select.value = previous;
+  }
+  updateSavedReferenceField();
+}
+
+function updateSavedReferenceField() {
+  const active = operation() === "light-compare";
+  const field = element("saved-reference-field");
+  field.hidden = !active;
   if (!active) return;
-  const select = element("saved-landing");
+  const select = element("saved-reference");
   const previous = select.value;
-  const available = state.results.filter(item => item.operation === "layer-landings" && item.report.guidance);
-  select.replaceChildren(option("", "Use the current outline"), ...available.map(item => {
-    const point = item.report.guidance.witness_xy;
-    return option(item.id, item.report.captures[0].name + " · native junction " + point.join(", "));
+  const available = state.results.filter(item => item.operation === "flatness" && item.report.reference?.box);
+  select.replaceChildren(option("", "Use the current outline only"), ...available.map(item => {
+    const cell = item.report.reference.box;
+    return option(item.id, item.report.captures[0].name + " · cell " + cell.join(","));
   }));
   if (available.some(item => item.id === previous)) select.value = previous;
+}
+
+function useSavedReference(params) {
+  const id = element("saved-reference").value;
+  if (!id) return;
+  const item = state.results.find(result => result.id === id);
+  const reference = item?.report.reference;
+  const current = state.current;
+  if (!reference?.box || !reference.interval) throw new Error("Choose a flat target finding that saved a reference cell.");
+  if (reference.grid[0] !== current?.height || reference.grid[1] !== current?.width) {
+    throw new Error("Choose the same detector grid as the saved reference cell.");
+  }
+  if (Math.abs(reference.scale_mm / current.measurement.mm_per_pixel - 1) > .005) {
+    throw new Error("Keep the pixel spacing of the saved reference capture.");
+  }
+  params.reference_selection = {box:reference.box, interval:reference.interval, grid:reference.grid, scale_mm:reference.scale_mm};
 }
 
 function useSavedLanding(params) {
@@ -393,6 +440,7 @@ function inputForMeasurement(save) {
     else if (tool.drawing !== "none") params.points = state.points;
   }
   if (operation() === "landing-repeat") useSavedLanding(params);
+  if (operation() === "light-compare") useSavedReference(params);
   return { operation:operation(), captures, params, save };
 }
 function metrics(target, statistics) {
