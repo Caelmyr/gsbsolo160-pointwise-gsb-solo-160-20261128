@@ -21,8 +21,9 @@ def landing_selection(frame,params):
     rows=[integer(n,"Saved row",0,frame.shape[0]-1) for n in sequence(record.get("rows"),"Saved rows",2,2)]
     columns=[integer(n,"Saved column",0,frame.shape[1]-1)
              for n in sequence(record.get("columns"),"Saved columns",1,frame.shape[1])]
+    lower=max(rows)
     selection=np.zeros(frame.shape,dtype=bool)
-    selection[np.ix_(rows,columns)]=True
+    selection[lower,columns]=True
     left,right=min(columns),max(columns)
     top,bottom=min(rows),max(rows)
     outline=np.array([[left,top],[right,top],[right,bottom],[left,bottom]],dtype=float)
@@ -45,7 +46,7 @@ def landing_repeat(frame,params):
         "title":"Landing repeat check","annotation":outline.tolist(),
         "statistics":{"expected_original_pixels":total,"observed_original_pixels":available,"dark_gap_pixels":dark,
                       "original_coverage":share(available,total),"gap_fraction":share(dark,available)},
-        "legend":"Reads original darker gap cues within the actual saved landing's two native rows.",
+        "legend":"Reads original darker gap cues only at the saved landing's own lower-row observation columns.",
     },{"main":np.where(observed,light,np.nan),"support":observed,"selection":gap,"uncertain":requested&~native}
 
 

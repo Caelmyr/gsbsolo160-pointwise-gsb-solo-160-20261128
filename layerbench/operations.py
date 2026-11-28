@@ -32,7 +32,8 @@ class Operation:
 
 TOOLS = OrderedDict([
     ("layer-landings", Operation("Layer landing ledger", "Filament interfaces", 1, 1, "polygon", layers.landing_ledger,
-                                  {"polymer_minimum":.36,"minimum_landing_pixels":6}, "selection", "pixels")),
+                                  {"polymer_minimum":.36,"minimum_landing_pixels":6,"minimum_landing_ratio":.9,
+                                   "landing_choice":"most_columns"}, "selection", "pixels")),
     ("layer-light-row", Operation("Original layer light profile", "Filament interfaces", 1, 1, "line", layers.layer_line,
                                   {"polymer_minimum":.36}, "selection", "linear light")),
     ("bead-regions", Operation("Observed bead regions", "Filament interfaces", 1, 1, "polygon", layers.material_pieces,

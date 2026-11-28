@@ -16,6 +16,11 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   magenta_floor:"Copper tone colour cue", cyan_floor:"Cyan contrast", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_blue_trace_cue:"Maximum blue trace cue",
+  minimum_landing_ratio:"Required upper landing ratio", landing_choice:"Landing choice",
+};
+const landingChoices = {
+  most_columns:"More original landing columns",
+  highest_ratio:"Higher upper landing ratio",
 };
 const palettes = {
   relief:"linear-gradient(90deg,#1a2632,#315856,#769071,#d2bd83,#fcf0ca)",
@@ -255,9 +260,10 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
+  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"],
+    palette:Object.keys(palettes), landing_choice:Object.keys(landingChoices)};
   const entry = options[key] ? make("select") : make("input");
-  if (options[key]) entry.append(...options[key].map(value => option(value,value)));
+  if (options[key]) entry.append(...options[key].map(value => option(value, key === "landing_choice" ? landingChoices[value] : value)));
   if (typeof initial === "number") {
     entry.type = "number";
     entry.step = "any";
@@ -342,12 +348,20 @@ function updateSavedLandingField() {
   if (!active) return;
   const select = element("saved-landing");
   const previous = select.value;
-  const available = state.results.filter(item => item.operation === "layer-landings" && item.report.guidance);
+  const available = state.results.filter(item => item.operation === "layer-landings"
+    && item.report.guidance && item.report.guidance.witness_xy);
   select.replaceChildren(option("", "Use the current outline"), ...available.map(item => {
     const point = item.report.guidance.witness_xy;
-    return option(item.id, item.report.captures[0].name + " · native junction " + point.join(", "));
+    const stats = item.report.statistics || {};
+    const detail = stats.adopted_landing_columns
+      ? " · " + stats.adopted_landing_columns + "/" + stats.adopted_upper_columns + " columns"
+      : "";
+    return option(item.id, longDate(item.created_at) + " · " + item.report.captures[0].name + " · native junction " + point.join(", ") + detail);
   }));
   if (available.some(item => item.id === previous)) select.value = previous;
+  element("saved-landing-note").textContent = available.length
+    ? "Rereads only this saved landing's own lower-row observation columns."
+    : "Save an adopted landing in the layer landing ledger first.";
 }
 
 function useSavedLanding(params) {
